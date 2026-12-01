@@ -1,0 +1,12 @@
+torch==2.8.0+cpu
+torchvision==0.23.0
+transformers==4.38.0
+tokenizers==0.15.1
+safetensors==0.5.3
+accelerate==1.7.0
+huggingface_hub==0.36.0
+timm==0.4.12
+einops==0.8.1
+pdf2image==1.17.0
+pillow==11.3.0
+numpy==1.26.4

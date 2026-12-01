@@ -1,0 +1,15 @@
+tensorflow==2.12.0
+protobuf==4.25.6
+h5py==3.13.0
+numpy==1.23.5
+scipy==1.15.2
+scikit-image==0.24.0
+matplotlib==3.10.1
+pandas==2.2.3
+opencv-python==4.11.0.86
+pillow==11.2.1
+pdf2image==1.17.0
+PyPDF2==3.0.1
+img2pdf==0.6.3
+openpyxl==3.1.5
+ipython

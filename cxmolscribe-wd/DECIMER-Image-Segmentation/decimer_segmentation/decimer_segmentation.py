@@ -213,7 +213,12 @@ def load_model() -> modellib.MaskRCNN:
     model_path = os.path.join(cache_dir, "mask_rcnn_molecule.h5")
     # Weights already downloaded to the old location are still used, so nobody
     # who has the file today has to fetch it a second time.
-    if os.path.exists(legacy_path):
+    prepared_path = os.environ.get("CMAGE_DECIMER_MODEL")
+    if prepared_path:
+        if not os.path.isfile(prepared_path):
+            raise FileNotFoundError("Prepared DECIMER model is missing")
+        model_path = prepared_path
+    elif os.path.exists(legacy_path):
         model_path = legacy_path
     elif not os.path.exists(model_path):
         os.makedirs(cache_dir, exist_ok=True)
@@ -225,7 +230,7 @@ def load_model() -> modellib.MaskRCNN:
         print("Successfully downloaded the segmentation model weights!")
     # Create model object in inference mode.
     #with line is new
-    with tf.device("/device:GPU:0"):
+    with tf.device("/device:CPU:0" if os.environ.get("CMAGE_DEVICE") == "cpu" else "/device:GPU:0"):
    # CUDA_VISIBLE_DEVICES=0
         model = modellib.MaskRCNN(mode="inference", model_dir=".", config=InferenceConfig())
         # Load weights
