@@ -1,0 +1,9 @@
+.git
+**/.git
+**/__pycache__
+**/.pytest_cache
+mcp/.venv
+mcp/test-runs
+mcp/local-inputs
+mcp/local-results
+mcp/.env

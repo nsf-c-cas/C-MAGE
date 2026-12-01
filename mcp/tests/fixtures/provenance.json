@@ -1,0 +1,22 @@
+{
+  "source": "examples/stage2_input/example_figure_01.png",
+  "source_sha256": "043d5a5fc048a143985d62ae98b9d4274a2a77d409cc637cc6d47b93ccd59eb2",
+  "crop": "molecule.png",
+  "crop_sha256": "5834fb2ae3632a4a9755698c3ab1b915ca74864a3686f22c40fe094ff48609ec",
+  "method": "DECIMER expand=True; first segment from CPU example_figure_01 run",
+  "coordinates": {
+    "format": "xyxy",
+    "pixels": [
+      300,
+      53,
+      417,
+      196
+    ]
+  },
+  "coordinates_note": "Exact pixel registration of nonwhite DECIMER crop pixels against source with original OpenCV BGR channel order; not a new model bbox claim",
+  "review": "Agent visually inspected: one substituted aminophenol with R group; human baseline review pending",
+  "positive_pdf": "positive.pdf",
+  "positive_pdf_note": "Full example figure embedded using Pillow at 150 DPI; positive detection must be verified",
+  "registered_pixels": 1044,
+  "positive_pdf_sha256": "0fef5b96b9c31f1ea2090a924b420efd91e85a917e66dbbff6f3cdaa2f2fd80f"
+}

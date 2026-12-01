@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "source_commit": "654a80a61f7c36813242a08f56a2825ad72818c9",
+  "revisions": {
+    "visualheist": {
+      "repository": "shixuanleong/visualheist-base",
+      "revision": "e36203e67a05b9dd66d1310fd3a217e8b334ab30"
+    },
+    "cxmolscribe": {
+      "repository": "yujieq/MolScribe",
+      "revision": "a0189776b7415b82795c7ee81eed311bf5c8724b"
+    },
+    "decimer": {
+      "record": "10663579",
+      "checksum": "md5:edd1e6e469cfff7efa6bf8c38441a529"
+    }
+  },
+  "files": {
+    "cxmolscribe/swin_base_char_aux_1m.pth": "6f0df56fa32b5ffc21f8c7f311ef333da522f590bf5622e966c6bcb1f2d9ea1d",
+    "visualheist/model.safetensors": "c5ebb6e5ba143f777bd4618c6f83b2e24ffcb2790841d6aef3a3d58ac58519e3",
+    "visualheist/processing_florence2.py": "d009a8e9631c9b062485c64e9f24b231fb9a6bfdd5f9a55fe9c98e61d9972676",
+    "visualheist/LICENSE": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+    "visualheist/tokenizer_config.json": "79ffcf43af8ebda99d165f61d243180da2e2639952e41e71e11611c18770489c",
+    "visualheist/config.json": "77a6b25a0e8891d64143525574e6f5e5c106973ee08e1d05aaac5c84ee9309e9",
+    "visualheist/tokenizer.json": "847bbeab6174d66a88898f729d52fa8d355fafe1bea101cf960dd404581df70e",
+    "visualheist/configuration_florence2.py": "653bafddc9651eaff1583a16db4a2bb27d33ec7d541dfab7201aaa4ecaa1cfbf",
+    "visualheist/vocab.json": "394fdc63c71aabe0a9b97117f5d62fb5fcc4d59b2b3ea929a3929e6a53217b3c",
+    "visualheist/modeling_florence2.py": "fd86847d3b39cc084a43361d603343e1f189c17c1eb8a23426a496b50985b616",
+    "visualheist/preprocessor_config.json": "2f5921bbc53c7cc04251e1027b45b1cec726276be6db23d1bb40641bfbe2cf29",
+    "decimer/mask_rcnn_molecule.h5": "329120facb69e88add819a3216db0fbfef57e9a37d6b6db0f6149819a11d46a5"
+  }
+}
