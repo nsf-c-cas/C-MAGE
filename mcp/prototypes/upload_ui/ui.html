@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C-MAGE upload prototype</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0; padding: 16px; }
+  main { display: grid; gap: 12px; max-width: 640px; }
+  h1 { font-size: 1.1rem; margin: 0; }
+  fieldset { border: 1px solid #8884; border-radius: 6px; }
+  button { padding: 6px 12px; border-radius: 6px; border: 1px solid #8888; background: transparent; color: inherit; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  pre { white-space: pre-wrap; word-break: break-all; font-size: .8rem; border-top: 1px solid #8884; padding-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>C-MAGE upload prototype (no extraction)</h1>
+  <label>File (PDF/PNG/JPEG, max 25 MiB)
+    <input type="file" id="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg">
+  </label>
+  <fieldset id="kinds" hidden>
+    <legend>Image type</legend>
+    <label><input type="radio" name="kind" value="figure"> Figure / table</label>
+    <label><input type="radio" name="kind" value="molecule"> Single molecule</label>
+  </fieldset>
+  <div>
+    <button id="go" disabled>Upload and submit</button>
+    <button id="tell" disabled>Send result to chat</button>
+    <button id="dl" disabled>Open download link</button>
+  </div>
+  <pre id="log" aria-live="polite"></pre>
+</main>
+<!--BRIDGE-->
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const log = (...parts) => {
+  $('log').textContent += parts.map((p) => typeof p === 'string' ? p : JSON.stringify(p)).join(' ') + '\n';
+};
+const TYPES = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg' };
+let file = null, mediaType = null, last = null;
+
+const app = new window.McpApps.App({ name: 'cmage-upload-prototype', version: '0.0.1' });
+log('iframe origin:', location.origin, '| secure context:', String(window.isSecureContext));
+try {
+  await app.connect();
+  log('bridge connected. host:', app.getHostVersion() ?? null);
+  log('host capabilities:', app.getHostCapabilities() ?? null);
+} catch (error) {
+  log('bridge connect FAILED:', String(error));
+}
+
+function kind() {
+  if (mediaType === 'application/pdf') return 'pdf';
+  return document.querySelector('input[name=kind]:checked')?.value ?? null;
+}
+function refresh() { $('go').disabled = !file || !kind(); }
+
+$('file').addEventListener('change', () => {
+  file = $('file').files[0] ?? null;
+  const ext = file?.name.split('.').pop().toLowerCase();
+  mediaType = file ? (file.type || TYPES[ext] || null) : null;
+  $('kinds').hidden = !mediaType || mediaType === 'application/pdf';
+  if (file) log('picked:', file.name, file.size + ' bytes', mediaType ?? 'unknown type');
+  refresh();
+});
+document.querySelectorAll('input[name=kind]').forEach((r) => r.addEventListener('change', refresh));
+
+async function sha256Hex(buffer) {
+  if (!crypto?.subtle) return null;
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+$('go').addEventListener('click', async () => {
+  $('go').disabled = true;
+  try {
+    const buffer = await file.arrayBuffer();
+    const localSha = await sha256Hex(buffer);
+    log('local sha256:', localSha ?? 'crypto.subtle unavailable');
+    const created = (await app.callServerTool({ name: 'create_upload',
+      arguments: { filename: file.name, size_bytes: file.size, media_type: mediaType } })).structuredContent;
+    if (!created?.ok) throw new Error('create_upload: ' + JSON.stringify(created));
+    log('upload session created:', created.input_id);
+    const response = await fetch(created.upload_url, { method: 'PUT', body: buffer,
+      headers: { Authorization: 'Bearer ' + created.upload_token, 'Content-Type': mediaType } });
+    const put = await response.json();
+    log('PUT', String(response.status), put);
+    if (!put.ok) throw new Error('upload failed');
+    log('server sha256 matches local:', localSha ? String(localSha === put.sha256) : 'not checked');
+    const submitted = (await app.callServerTool({ name: 'submit_test_upload',
+      arguments: { input_id: created.input_id, input_kind: kind() } })).structuredContent;
+    log('submit:', submitted);
+    if (!submitted?.ok) throw new Error('submit failed');
+    last = { ...submitted, local_sha256: localSha, sha256_match: localSha === submitted.stored_sha256 };
+    $('tell').disabled = $('dl').disabled = false;
+    log('RESULT: upload + submit OK');
+  } catch (error) {
+    log('ERROR:', String(error?.message ?? error));
+    refresh();
+  }
+});
+
+$('tell').addEventListener('click', async () => {
+  try {
+    await app.sendMessage({ role: 'user', content: [{ type: 'text', text:
+      `C-MAGE prototype upload done: input_id=${last.input_id} job_id=${last.job_id} ` +
+      `size=${last.stored_size} sha256_match=${last.sha256_match}. Call submit_test_upload with this input_id and input_kind=${last.input_kind} to confirm.` }] });
+    log('sendMessage OK');
+  } catch (error) { log('sendMessage FAILED:', String(error)); }
+});
+
+$('dl').addEventListener('click', async () => {
+  try { await app.openLink({ url: last.download_url }); log('openLink OK'); }
+  catch (error) { log('openLink FAILED:', String(error), '| URL:', last.download_url); }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,120 @@
+# Hosted HTTP C-MAGE (plan §0, §4.4, §15). Run from C-MAGE/mcp with an env file:
+#   docker compose -f compose.hosted.yml --env-file .env.production up -d
+# The host results folder must exist and be owned by CMAGE_UID:CMAGE_GID before start (create_host_path: false).
+name: cmage
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  tmpfs: ['/tmp:size=${CMAGE_TMPFS_SIZE:-1g},mode=1777']
+  logging:
+    driver: json-file
+    options: {max-size: '10m', max-file: '3'}
+
+x-app: &app
+  <<: *hardening
+  user: '${CMAGE_UID:-10001}:${CMAGE_GID:-10001}'
+  platform: ${CMAGE_PLATFORM:-linux/amd64}   # EC2 r6i is amd64; set linux/arm64 for a native Apple Silicon local run
+  environment: &environment
+    JOBS_DIR: /data/jobs
+    CELERY_BROKER_URL: redis://cmage-redis:6379/0
+    CMAGE_DEPLOYMENT: ${CMAGE_DEPLOYMENT:-local}
+    PUBLIC_BASE_URL: ${CMAGE_PUBLIC_BASE_URL:?Set CMAGE_PUBLIC_BASE_URL}
+    INGRESS_PREFIX: ${CMAGE_INGRESS_PREFIX-/cmage}
+    PUBLIC_HOSTNAME: ${CMAGE_PUBLIC_HOSTNAME:-}
+    MAX_QUEUED_JOBS: ${CMAGE_MAX_QUEUED_JOBS:-10}
+    JOB_TIMEOUT_SECONDS: ${CMAGE_JOB_TIMEOUT_SECONDS:-3600}
+    QUEUE_TIMEOUT_SECONDS: ${CMAGE_QUEUE_TIMEOUT_SECONDS:-3600}
+    STORE_BUDGET_BYTES: ${CMAGE_STORE_BUDGET_BYTES:-10737418240}
+    MIN_FREE_BYTES: ${CMAGE_MIN_FREE_BYTES:-2147483648}
+    RESULT_RETENTION_SECONDS: ${CMAGE_RESULT_RETENTION_SECONDS:-86400}
+    RECORD_RETENTION_SECONDS: ${CMAGE_RECORD_RETENTION_SECONDS:-604800}
+  volumes:
+    - type: bind
+      source: ${CMAGE_PROJECT_ROOT:?Set absolute CMAGE_PROJECT_ROOT}/mcp-results/cmage
+      target: /data/jobs
+      bind: {create_host_path: false}
+  networks: [internal]
+  depends_on:
+    cmage-redis: {condition: service_healthy}
+
+services:
+  cmage-mcp:
+    container_name: cmage-mcp   # fixed names for hosted_deploy_check.py and admin commands
+    <<: *app
+    image: cmage-control:local
+    build: {context: .., dockerfile: mcp/Dockerfile, target: control}
+    environment:
+      <<: *environment
+      UPLOAD_ALLOWED_ORIGINS: ${CMAGE_UPLOAD_ALLOWED_ORIGINS-https://*.claudemcpcontent.com,https://*.web-sandbox.oaiusercontent.com}
+      MCP_ALLOWED_HOSTS: ${CMAGE_MCP_ALLOWED_HOSTS:-localhost,127.0.0.1,cmage-mcp}
+      MCP_ALLOWED_ORIGINS: ${CMAGE_MCP_ALLOWED_ORIGINS:-http://localhost}
+      MAX_UPLOAD_BYTES: ${CMAGE_MAX_UPLOAD_BYTES:-26214400}
+    command: [/opt/control/bin/python, -m, cmage_mcp.hosted.server]
+    networks: [internal, proxy]   # the only cmage container on the ingress network
+    cpu_shares: 1024
+    mem_limit: ${CMAGE_MCP_MEMORY:-2g}
+    # Host autoheal timer (mcp-infra/scripts/autoheal.py) restarts it when unhealthy. /healthz is liveness only.
+    labels: {c-cas.autoheal: 'true'}
+    healthcheck:
+      test: [CMD, /opt/control/bin/python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  cmage-worker:
+    container_name: cmage-worker
+    <<: *app
+    image: cmage-worker:local
+    build: {context: .., dockerfile: mcp/Dockerfile, target: worker}
+    environment:
+      <<: *environment
+      CMAGE_PUBLIC_CROPS: reencode
+      OMP_NUM_THREADS: '${CMAGE_WORKER_THREADS:-2}'
+      MKL_NUM_THREADS: '${CMAGE_WORKER_THREADS:-2}'
+      OPENBLAS_NUM_THREADS: '${CMAGE_WORKER_THREADS:-2}'
+      TF_CPP_MIN_LOG_LEVEL: '1'
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+    command: [/opt/control/bin/python, -m, cmage_mcp.hosted.worker]
+    cpus: ${CMAGE_WORKER_CPUS:-2}
+    cpu_shares: 256               # control plane wins under contention (§15.3)
+    mem_limit: ${CMAGE_WORKER_MEMORY:-8g}
+    # Equal to mem_limit: no swap, so an over-limit worker is OOM-killed instead of thrashing host swap (§4.4).
+    memswap_limit: ${CMAGE_WORKER_MEMORY:-8g}
+    stop_grace_period: 60s        # no autoheal label: a restart would end a running job (§14.1)
+
+  cmage-maintenance:
+    container_name: cmage-maintenance
+    <<: *app
+    image: cmage-control:local
+    pull_policy: never            # built locally by cmage-mcp; never pulled from a registry
+    command: [/opt/control/bin/python, -m, cmage_mcp.hosted.maintenance]
+    cpu_shares: 512
+
+  cmage-redis:
+    container_name: cmage-redis
+    <<: *hardening
+    image: redis:7.4.6-alpine@sha256:3b73847e72874be07e6657b129a94761662b79bc0f679273757d4218573b2a98
+    user: '999:1000'              # the image's redis user; owns the named volume
+    command: [redis-server, --appendonly, 'yes', --maxmemory, '${CMAGE_REDIS_MAXMEMORY:-256mb}', --maxmemory-policy, noeviction]
+    labels: {c-cas.autoheal: 'true'}
+    volumes: [redis-data:/data]
+    networks: [internal]
+    cpu_shares: 1024
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
+networks:
+  internal: {internal: true}      # no egress or EC2 metadata from worker/redis/maintenance (§15.1)
+  proxy:
+    external: true
+    name: ${CMAGE_PROXY_NETWORK:-mcp-proxy}
+
+volumes:
+  redis-data:
