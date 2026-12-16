@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C-MAGE structure extraction</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #5f6368; --line: #d0d4da; --bg: #ffffff;
+          --accent: #0b57d0; --accent-fg: #ffffff; --error: #b3261e; font: 14px/1.45 system-ui, sans-serif; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e8eaed; --muted: #aeb4bb; --line: #3c4043; --bg: #1f1f1f; --accent: #8ab4f8; --accent-fg: #0b1d3a; --error: #f2b8b5; }
+  }
+  body { margin: 0; padding: 16px; color: var(--fg); background: var(--bg); }
+  main { display: grid; gap: 14px; max-width: 720px; }
+  h1 { font-size: 1.05rem; margin: 0; }
+  section { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .muted { color: var(--muted); }
+  fieldset { border: 0; padding: 0; margin: 0; display: flex; gap: 16px; flex-wrap: wrap; }
+  legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line);
+           background: transparent; color: inherit; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  progress { width: 100%; height: 8px; }
+  .error { color: var(--error); }
+  table { border-collapse: collapse; width: 100%; font-size: .85rem; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td.smiles { font-family: ui-monospace, monospace; word-break: break-all; }
+  ul.links { margin: 0; padding-left: 18px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>C-MAGE structure extraction</h1>
+  <p class="muted" id="intro">Pick one PDF, PNG or JPEG (max 25 MiB, PDF up to 20 pages). Anonymous research prototype:
+    anyone with the job ID can view or cancel the job. Results expire after 24 hours.</p>
+
+  <section id="pick">
+    <label for="file">File</label>
+    <input type="file" id="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg">
+    <div id="fileinfo" class="muted" aria-live="polite"></div>
+    <fieldset id="kinds" hidden>
+      <legend>What does the image show?</legend>
+      <label><input type="radio" name="kind" value="figure"> Figure or table</label>
+      <label><input type="radio" name="kind" value="molecule"> Single molecule</label>
+    </fieldset>
+    <div class="row"><button id="start" class="primary" disabled>Start analysis</button></div>
+  </section>
+
+  <section id="upload" hidden>
+    <strong>Upload</strong>
+    <progress id="bar" max="100" value="0"></progress>
+    <div id="uploadmsg" aria-live="polite"></div>
+    <div class="row"><button id="retry" hidden>Retry</button></div>
+  </section>
+
+  <section id="job" hidden>
+    <strong>Analysis</strong>
+    <div id="jobmsg" aria-live="polite"></div>
+    <div class="row"><button id="cancel" hidden>Cancel analysis</button><button id="tell" hidden>Send job to chat</button></div>
+  </section>
+
+  <section id="result" hidden>
+    <strong>Results</strong>
+    <div id="summary"></div>
+    <table id="preview" hidden>
+      <thead><tr><th scope="col">ID</th><th scope="col">CXSMILES</th><th scope="col">Confidence</th><th scope="col">Class</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <ul class="links" id="links"></ul>
+  </section>
+  <p id="fatal" class="error" role="alert" hidden></p>
+</main>
+<!--CONFIG-->
+<!--BRIDGE-->
+<script type="module">
+// Every server value is untrusted text: rendered only through textContent (plan §12.5).
+const CONFIG = JSON.parse(document.getElementById('cmage-config').textContent);
+const $ = (id) => document.getElementById(id);
+const TYPES = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg' };
+const FILES = ['structures.json', 'structures.csv', 'results.zip', 'preview.png',
+               'Completed_HighConfidence_CMAGE.xlsx', 'Completed_LowConfidence_CMAGE.xlsx'];
+const ACTIVE = new Set(['queued', 'running', 'cancelling']);
+const STAGES = { queued: 'Waiting in the queue', validating: 'Checking the input', visualheist: 'Finding figures (VisualHeist)',
+                 decimer: 'Finding structures (DECIMER)', cxmolscribe: 'Reading structures (CXMolScribe)', packaging: 'Preparing result files' };
+let file = null, mediaType = null, session = null, inputId = null, requestId = null, jobId = null, poll = null, started = null, closed = false;
+
+const app = new window.McpApps.App({ name: 'cmage-upload', version: CONFIG.version });
+app.ontoolresult = (params) => {
+  const data = params?.structuredContent;
+  if (data?.ok && typeof data.job_id === 'string' && !jobId) showJob(data.job_id); // reopen: never resubmit
+};
+app.onteardown = async () => { closed = true; stopPoll(); return {}; };
+try { await app.connect(); } catch { fatal('The panel could not connect to the chat app. Reload the conversation.'); }
+
+function fatal(text) { $('fatal').textContent = text; $('fatal').hidden = false; }
+function say(id, text, error = false) { $(id).textContent = text; $(id).classList.toggle('error', error); }
+function kind() { return mediaType === 'application/pdf' ? 'pdf' : document.querySelector('input[name=kind]:checked')?.value ?? null; }
+function refresh() { $('start').disabled = !file || !mediaType || !kind() || file.size > CONFIG.max_bytes || session !== null; }
+function message(result) { return result?.error?.message ?? 'Something went wrong. Try again.'; }
+
+async function call(name, args) {
+  const result = await app.callServerTool({ name, arguments: args });
+  return result?.structuredContent ?? { ok: false, error: { message: 'No response from the server. Try again.', retryable: true } };
+}
+
+$('file').addEventListener('change', () => {
+  file = $('file').files[0] ?? null;
+  const ext = (file?.name.split('.').pop() ?? '').toLowerCase();
+  const declared = file?.type === 'image/jpg' ? 'image/jpeg' : file?.type;
+  mediaType = file ? (Object.values(TYPES).includes(declared) ? declared : TYPES[ext] ?? null) : null;
+  $('kinds').hidden = !mediaType || mediaType === 'application/pdf';
+  if (!file) say('fileinfo', '');
+  else if (!mediaType) say('fileinfo', 'Unsupported file. Choose a PDF, PNG or JPEG.', true);
+  else if (file.size > CONFIG.max_bytes) say('fileinfo', 'This file is larger than 25 MiB.', true);
+  else say('fileinfo', `${file.name} · ${(file.size / 1048576).toFixed(2)} MiB${mediaType === 'application/pdf' ? ' · PDF' : ''}`);
+  refresh();
+});
+document.querySelectorAll('input[name=kind]').forEach((r) => r.addEventListener('change', refresh));
+
+async function sha256Hex(buffer) {
+  if (!crypto?.subtle) return null;
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function put(url, token, buffer) {
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', url);
+    xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+    xhr.setRequestHeader('Content-Type', mediaType);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) $('bar').value = Math.round(100 * e.loaded / e.total); };
+    xhr.onload = () => { let body = null; try { body = JSON.parse(xhr.responseText); } catch {} resolve({ status: xhr.status, body }); };
+    xhr.onerror = xhr.ontimeout = () => resolve({ status: 0, body: null });
+    xhr.send(buffer);
+  });
+}
+
+$('start').addEventListener('click', () => { $('start').disabled = true; $('file').disabled = true;
+  document.querySelectorAll('input[name=kind]').forEach((r) => { r.disabled = true; }); upload(); });
+$('retry').addEventListener('click', () => { $('retry').hidden = true; inputId ? submit() : upload(); });
+
+async function upload() {
+  $('upload').hidden = false;
+  say('uploadmsg', 'Uploading…');
+  const buffer = await file.arrayBuffer();
+  const local = await sha256Hex(buffer);
+  if (!session || Date.now() > session.deadline) {
+    const created = await call('create_upload', { filename: file.name, size_bytes: file.size, media_type: mediaType, ui_version: CONFIG.version });
+    if (!created.ok) { say('uploadmsg', message(created), true); $('retry').hidden = !created.error?.retryable; return; }
+    session = { url: created.upload_url, token: created.upload_token, deadline: Date.now() + 14 * 60 * 1000 };
+    if (!session.url.startsWith(CONFIG.base_url + '/uploads/')) { session = null; say('uploadmsg', 'Unexpected upload address.', true); return; }
+  }
+  const { status, body } = await put(session.url, session.token, buffer);
+  if (status === 0 || status === 413 && !body || status === 429 || status >= 502) {
+    say('uploadmsg', status === 413 ? 'The file is too large for the server.' : 'Temporary network or server error. Retry to resume with the same upload.', true);
+    $('retry').hidden = status === 413; return;
+  }
+  if (!body?.ok) {
+    const mode = body?.error?.mode ? ` (image mode ${body.error.mode})` : '';
+    say('uploadmsg', message(body) + mode, true);
+    if (body?.error?.retryable) $('retry').hidden = false; else session = null;
+    return;
+  }
+  if (local && body.sha256 !== local) { say('uploadmsg', 'The server received different bytes. Retry the upload.', true); $('retry').hidden = false; return; }
+  inputId = body.input_id;
+  requestId = crypto.randomUUID();
+  $('bar').value = 100;
+  say('uploadmsg', 'Upload complete' + (local ? ' · checksum verified' : ''));
+  session.token = null; // the token is no longer needed; it never leaves this panel
+  submit();
+}
+
+async function submit() {
+  say('jobmsg', 'Starting the analysis…'); $('job').hidden = false;
+  const result = await call('submit_extraction', { input_id: inputId, input_kind: kind(), request_id: requestId });
+  if (!result.ok) { say('jobmsg', message(result), true); $('retry').hidden = !result.error?.retryable; $('upload').hidden = false; return; }
+  showJob(result.job_id);
+}
+
+function showJob(id) {
+  jobId = id; started = Date.now();
+  $('pick').hidden = true; $('job').hidden = false; $('tell').hidden = false;
+  const note = `C-MAGE job_id: ${id}. Use get_job_status / get_job_result with this job_id.`;
+  app.updateModelContext?.({ content: [{ type: 'text', text: note }] }).catch(() => {});
+  refreshJob();
+  poll = setInterval(refreshJob, 3000);
+}
+function stopPoll() { if (poll) clearInterval(poll); poll = null; }
+
+async function refreshJob() {
+  if (closed) return stopPoll();
+  const status = await call('get_job_status', { job_id: jobId });
+  if (!status.ok) { say('jobmsg', message(status), true); if (!status.error?.retryable) stopPoll(); return; }
+  const seconds = Math.round((Date.now() - started) / 1000);
+  $('cancel').hidden = !ACTIVE.has(status.status) || status.cancel_requested;
+  if (ACTIVE.has(status.status)) {
+    const label = status.status === 'cancelling' ? 'Cancelling…' : (STAGES[status.stage] ?? 'Working');
+    say('jobmsg', `${label} · ${seconds}s in this panel` + (status.worker_available === false ? ' · the analysis worker is currently unavailable' : ''));
+    return;
+  }
+  stopPoll();
+  if (status.status === 'completed') { say('jobmsg', 'Analysis complete.'); return showResult(); }
+  if (status.status === 'expired') return say('jobmsg', 'This job has expired; its results were deleted. Upload the file again to rerun.', true);
+  if (status.status === 'cancelled') return say('jobmsg', 'The analysis was cancelled.');
+  say('jobmsg', status.error?.message ?? 'The analysis failed.', true);
+}
+
+$('cancel').addEventListener('click', async () => {
+  $('cancel').disabled = true;
+  const result = await call('cancel_job', { job_id: jobId });
+  $('cancel').disabled = false;
+  if (!result.ok) say('jobmsg', message(result), true); else refreshJob();
+});
+$('tell').addEventListener('click', async () => {
+  try { await app.sendMessage({ role: 'user', content: [{ type: 'text', text: `My C-MAGE job_id is ${jobId}. Please summarize its results when it finishes.` }] }); }
+  catch { say('jobmsg', 'Could not send to the chat. The job keeps running.', true); }
+});
+
+function safeUrl(url, name) {
+  const prefix = CONFIG.base_url + '/results/';
+  return typeof url === 'string' && url === prefix + jobId + '/' + name && /^[A-Za-z0-9_-]{43}$/.test(jobId) && FILES.includes(name);
+}
+
+async function showResult() {
+  const result = await call('get_job_result', { job_id: jobId });
+  if (!result.ok || result.status !== 'completed') { say('jobmsg', message(result), true); return; }
+  $('result').hidden = false;
+  const s = result.summary ?? {};
+  say('summary', `${s.total ?? 0} structures · ${s.high ?? 0} high · ${s.low ?? 0} low confidence · ${s.invalid ?? 0} invalid` +
+      (result.expires_at ? ` · available until ${new Date(result.expires_at).toLocaleString()}` : ''));
+  const body = $('preview').querySelector('tbody');
+  body.replaceChildren();
+  for (const row of (result.preview ?? []).slice(0, 10)) {
+    const tr = document.createElement('tr');
+    for (const [value, cls] of [[row.structure_id], [row.truncated ? '(too long; see structures.json)' : row.CXSMILES, 'smiles'],
+                                 [typeof row.confidence === 'number' ? row.confidence.toFixed(3) : ''], [row.confidence_class]]) {
+      const td = document.createElement('td'); td.textContent = String(value ?? ''); if (cls) td.className = cls; tr.append(td);
+    }
+    body.append(tr);
+  }
+  $('preview').hidden = !body.children.length;
+  const links = $('links'); links.replaceChildren();
+  for (const name of FILES) {
+    const url = result.artifacts?.[name];
+    if (!safeUrl(url, name)) continue;
+    const li = document.createElement('li'); const button = document.createElement('button');
+    button.textContent = name; button.addEventListener('click', () => app.openLink({ url }).catch(() => say('jobmsg', 'The link could not be opened.', true)));
+    li.append(button); links.append(li);
+  }
+}
+</script>
+</body>
+</html>

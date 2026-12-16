@@ -1,13 +1,20 @@
-# C-MAGE local MCP
+# C-MAGE MCP
 
-Extract chemical structures from one local PDF, PNG/JPEG figure, or single-molecule
-crop through Codex Desktop or Claude Desktop. Results include CXSMILES, confidence
-scores, structure images, Excel, CSV, JSON, and ZIP files.
+Extract chemical structures from one PDF, PNG/JPEG figure, or single-molecule
+crop through an MCP client. Results include CXSMILES, confidence scores, structure
+images, Excel, CSV, JSON, and ZIP files.
+
+- [C-MAGE Local MCP](#c-mage-local-mcp): the local stdio server for Codex Desktop or
+  Claude Desktop. Most users need only this.
+- [Local test for C-MAGE Hosted HTTP MCP](#local-test-for-c-mage-hosted-http-mcp): for C-CAS
+  developers, the hosted HTTP server run locally behind mcp-infra and ngrok.
 
 For runtime internals, troubleshooting, tests, and platform validation, see
 [README_details.md](README_details.md).
 
-## 0. Requirements
+## C-MAGE Local MCP
+
+### 0. Requirements
 
 - **macOS/Linux:** [uv](https://docs.astral.sh/uv/getting-started/installation/),
   Git, Docker Desktop on macOS or a local Docker engine on Linux.
@@ -31,7 +38,7 @@ host RAM / 12 GB Docker allocation; `resident` → 24 GiB / 14 GB. These are sta
 estimates; see [model-mode details](README_details.md#model-loading-mode).
 On Windows with WSL 2, ensure the WSL VM memory limit also allows this allocation.
 
-## 1. Install — all steps, in order
+### 1. Install — all steps, in order
 
 Start Docker first. Run the following from the **C-MAGE repository root**, the folder
 containing `mcp/`. Use the block for your operating system; stop if a command fails.
@@ -73,7 +80,7 @@ Keep one active `CMAGE_MODEL_MODE` assignment in `mcp/.env`:
 - `per_request` (default): loads required models for each job; lower memory use.
 - `resident`: keeps models loaded for repeated jobs; faster, with higher memory use.
 
-## 2. Configure your desktop client
+### 2. Configure your desktop client
 
 These Docker commands work in both POSIX shells and PowerShell. Copy their outputs
 into the configuration:
@@ -97,7 +104,7 @@ paths, including the project path printed during installation, and replace the i
 On Linux, use your actual Docker executable/context, often `/usr/bin/docker` and
 `default`. After rebuilding the image, update `--image` in your client settings.
 
-### Windows paths in both client configurations
+#### Windows paths in both client configurations
 
 Use Windows absolute paths with **forward slashes (/)** inside JSON/TOML double-quoted strings, for example, `"C:/projects/C-MAGE/mcp/scripts/launch_local.py"`. If using backslashes in JSON or
 TOML double-quoted strings, write `\\`. Althernativelly, use backslashes with single-quoted strings (e.g., `'C:\projects\C-MAGE\mcp\scripts\launch_local.py'`). Spaces are supported inside one string value; do not add extra quote characters inside its value. Folder names must not contain commas.
@@ -110,7 +117,7 @@ Replace `you` with your actual username. Expand `%USERPROFILE%`, `%APPDATA%`,
 `$env:USERPROFILE`, and `~` to their actual paths before placing them in config
 values.
 
-### Codex Desktop
+#### Codex Desktop
 
 Create the folders before connecting. The launcher does not create them:
 
@@ -148,7 +155,7 @@ tool_timeout_sec = 90
 To disable future startup, set `enabled = false`, then fully quit and reopen Codex.
 Restore `true` to enable it again.
 
-### Claude Desktop
+#### Claude Desktop
 
 Create the folders before connecting. The launcher does not create them:
 
@@ -199,7 +206,7 @@ For both clients, input/results folders must exist, be separate and non-nested,
 and results must be writable. Concurrent clients need distinct results folders.
 On macOS, allow Docker Desktop file sharing for both folders.
 
-## 3. Start and use C-MAGE
+### 3. Start and use C-MAGE
 
 1. Keep Docker Desktop running and wait for its engine to be ready.
 2. Fully quit and reopen your configured client (**Cmd+Q** on macOS; on Windows,
@@ -240,7 +247,7 @@ until you remove them. Confidence scores are model scores, not correctness
 probabilities. Input limits: 25 MiB/file, 20 PDF pages, 25 megapixels/image.
 Computation stays local; structures returned to your AI client may reach its LLM provider.
 
-## 4. Stop or reconnect
+### 4. Stop or reconnect
 
 Fully quit the owning client to stop its container. Closing only a window can
 leave the app running. Stopping during extraction interrupts that job; completed
@@ -251,3 +258,89 @@ running, fully quit and reopen the client, then ask for server status again.
 Check an interrupted job's existing Job ID before starting a new extraction.
 
 For troubleshooting and developer checks, see [README_details.md](README_details.md).
+
+## Local test for C-MAGE Hosted HTTP MCP
+
+For C-CAS developers. It runs the hosted server (upload panel, Redis/Celery worker) behind
+[mcp-infra](../../mcp-infra/README.md) and exposes it through ngrok. It needs the models from
+[§1](#1-install--all-steps-in-order) and a large worker image build. The local MCP above does not change.
+
+### Steps
+
+1. Start the tunnel and set up mcp-infra with the ngrok hostname
+   ([mcp-infra README §1–2, §4](../../mcp-infra/README.md)):
+
+   ```sh
+   ngrok http 8080
+   ```
+
+2. From `C-MAGE/mcp`, copy the env template and create the results folder:
+
+   ```sh
+   cp .env.local.example .env.local
+   mkdir -p /absolute/path/to/c-cas-mcp/mcp-results/cmage
+   chmod 777 /absolute/path/to/c-cas-mcp/mcp-results/cmage   # see Caveats
+   ```
+
+   In `.env.local`, set `CMAGE_PROJECT_ROOT` to the same `PROJECT_ROOT` as in mcp-infra, and set:
+
+   ```sh
+   CMAGE_PUBLIC_BASE_URL=https://YOUR_NGROK_DOMAIN/cmage
+   CMAGE_MCP_ALLOWED_HOSTS=localhost,127.0.0.1,cmage-mcp,YOUR_NGROK_DOMAIN
+   CMAGE_MCP_ALLOWED_ORIGINS=https://YOUR_NGROK_DOMAIN
+   ```
+
+   Keep `CMAGE_UPLOAD_ALLOWED_ORIGINS` from the template; see [Caveats](#caveats).
+
+3. Build, start and check:
+
+   ```sh
+   docker compose -f compose.hosted.yml --env-file .env.local up -d --build
+   docker compose -f compose.hosted.yml --env-file .env.local ps   # cmage-mcp healthy
+   ```
+
+4. In the client, add a custom MCP server/connector with **no authentication**:
+   `https://YOUR_NGROK_DOMAIN/cmage/mcp`.
+
+### Use
+
+Files are picked in the upload panel, not by path. Open it (PDF or image):
+
+```text
+Use C-MAGE to open the upload panel. I will pick the file there.
+```
+
+In the panel, pick the file. For a PNG/JPEG, choose **Figure or table** or **Single molecule**.
+Then click **Start analysis**. The panel uploads, submits and tracks the job, then shows a preview
+and download buttons. Click **Send job to chat**, or paste the job ID:
+
+```text
+My C-MAGE job_id is <JOB_ID>. Monitor the job until completion, then show the result
+summary, the structures with CXSMILES and confidence, and the download links.
+```
+
+More: `Use C-MAGE to list all high-confidence structures for job <JOB_ID>.`,
+`Use C-MAGE to reopen job <JOB_ID> in the upload panel.` (no resubmission),
+`Use C-MAGE to cancel job <JOB_ID>.` No request UUID is needed. Results expire after 24 hours.
+
+### Caveats
+
+- **Upload origins.** ChatGPT and Claude run the upload panel in a sandbox, so the upload `PUT`
+  comes from the sandbox's origin, and the server accepts only listed origins (CORS). Both hosts
+  derive that origin from a hash of the registered MCP server URL, not from the user
+  ([Claude](https://claude.com/docs/connectors/building/mcp-apps/troubleshooting.md):
+  `{hash}.claudemcpcontent.com`;
+  [ChatGPT](https://developers.openai.com/plugins/guides/widget-origin-migration):
+  `mcp-endpoint-{hash}.web-sandbox.oaiusercontent.com`). The templates therefore allow
+  `https://*.claudemcpcontent.com` and `https://*.web-sandbox.oaiusercontent.com`, which also
+  cover ChatGPT's older origins and a changing ngrok URL. `upload_origins` for `cmage` in
+  `mcp-infra/services.json` must hold the same values. If an upload still fails with a network
+  error, `docker logs cmage-mcp 2>&1 | grep "upload origin not allowed"` shows the rejected host.
+- **`chmod 777` on the results folder is for a local test only.** The containers run as UID
+  10001, and only this setting was tested with Docker Desktop on macOS. On Linux or EC2, use
+  `sudo chown 10001:10001` on the folder instead.
+- **The ngrok URL changes on restart.** Update mcp-infra and `.env.local`, rerun `up -d`, and
+  register the server again.
+
+Stop with `docker compose -f compose.hosted.yml --env-file .env.local down`.
+Details and troubleshooting: [README_details.md](README_details.md#hosted-http-server-phase-2).

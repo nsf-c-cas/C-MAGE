@@ -30,7 +30,11 @@ def package():
     for row in rows:
         ident = row['structure_id']
         crop = 'crops/' + ident + '.png'
-        shutil.copyfile(row['crop'], output / crop)
+        if os.environ.get('CMAGE_PUBLIC_CROPS') == 'reencode':  # hosted only (plan §5.3)
+            from .hosted.crops import clean_png
+            clean_png(row['crop'], output / crop)
+        else:
+            shutil.copyfile(row['crop'], output / crop)
         row['crop'] = crop
         row['prediction'] = None
         if row['confidence_class'] != 'invalid':

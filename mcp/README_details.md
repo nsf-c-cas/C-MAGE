@@ -411,3 +411,49 @@ mcp/.venv/bin/python mcp/scripts/smoke_local.py \
 ```
 
 Automated MCP transport checks are separate from Codex Desktop/Claude Desktop UI verification.
+
+## Hosted HTTP server (Phase 2)
+
+For C-CAS operators only; the local stdio server above is unchanged and needs none of this. Design: [implementation plan](docs/C-MAGE_MCP_IMPLEMENTATION_PLAN.md). Code: `src/cmage_mcp/hosted/` (FastMCP 2.13.0.2, Redis/Celery), installed only through the `hosted` extra.
+
+Containers (`compose.hosted.yml`, project `cmage`): `cmage-mcp` (HTTP `/mcp`, upload PUT, result GET, `/healthz` liveness, `/readyz` readiness), `cmage-worker` (one job at a time, per-request models), `cmage-maintenance` (expiry, queue timeouts, redispatch), `cmage-redis`. All run read-only, non-root (UID/GID 10001 by default), without capabilities. Only `cmage-mcp` joins the ingress network `mcp-proxy`; the others sit on an internal network without egress. The Dockerfile `control` and `worker` stages build the hosted images; its last stage is still the local image.
+
+```sh
+cd mcp
+cp .env.local.example .env.local          # edit CMAGE_PROJECT_ROOT and origins
+mkdir -p "$CMAGE_PROJECT_ROOT/mcp-results/cmage" && sudo chown 10001:10001 "$CMAGE_PROJECT_ROOT/mcp-results/cmage"
+docker compose -f compose.hosted.yml --env-file .env.local up -d --build
+python3 scripts/hosted_deploy_check.py --results "$CMAGE_PROJECT_ROOT/mcp-results/cmage"
+```
+
+EC2 production deployment: [mcp-infra/docs/DEPLOY_EC2.md](../../mcp-infra/docs/DEPLOY_EC2.md) ("C-MAGE hosted service"). The ingress (`mcp-infra`, `services.json` entry `cmage`) must be configured separately. Keep `CMAGE_UPLOAD_ALLOWED_ORIGINS` equal to `upload_origins` there, and include the public host plus `cmage-mcp` in `CMAGE_MCP_ALLOWED_HOSTS`.
+
+Operator commands (run inside `cmage-mcp`):
+
+```sh
+docker compose -f compose.hosted.yml exec cmage-mcp /opt/control/bin/python -m cmage_mcp.hosted.admin status
+docker compose -f compose.hosted.yml exec cmage-mcp /opt/control/bin/python -m cmage_mcp.hosted.admin drain
+docker compose -f compose.hosted.yml exec cmage-mcp /opt/control/bin/python -m cmage_mcp.hosted.admin undrain
+```
+
+Before a redeploy: `drain` (new uploads/submissions get a retryable `SERVICE_UNAVAILABLE`), wait until `status` shows `running_jobs: 0` or the deadline passes, replace the containers, then `undrain`. Jobs cut off by a replacement become `WORKER_LOST` and are not rerun.
+
+Troubleshooting:
+
+- `/readyz` 503: Redis unreachable, worker heartbeat stale (models still preparing, or worker down), free space below `MIN_FREE_BYTES`, or drain on. `/healthz` stays 200 so autoheal does not restart MCP for these.
+- Jobs fail with `RESOURCE_LIMIT`: the worker cgroup recorded an OOM kill; raise `CMAGE_WORKER_MEMORY` (swap stays blocked: `memswap_limit` equals `mem_limit`).
+- Jobs fail with `TIMEOUT` while CASCADE is busy: both workers share 2 vCPUs; re-measure the limit with both running.
+- Upload fails in the panel without an HTTP status: usually CORS (origin missing from `CMAGE_UPLOAD_ALLOWED_ORIGINS`; `docker logs cmage-mcp` prints the rejected host as `upload origin not allowed`) or an Nginx 413/429. The defaults allow `https://*.claudemcpcontent.com` and `https://*.web-sandbox.oaiusercontent.com`: both hosts derive the sandbox origin from a hash of the exact registered MCP server URL ([Claude](https://claude.com/docs/connectors/building/mcp-apps/troubleshooting.md), [ChatGPT](https://developers.openai.com/plugins/guides/widget-origin-migration)). Any app on those hosts passes the origin check; the per-upload bearer token still decides access.
+
+Residual risks (anonymous research prototype): anyone with a job_id can view or cancel that job. MCP, worker and maintenance share `/data/jobs` under one UID, so a decoder exploit in the worker could read or change other jobs; isolation is behavioral, not enforced. The queue is FIFO with per-IP Nginx limits only; per-user fairness is not guaranteed.
+
+Tests (from the C-MAGE root; the `hosted` extra is required and its absence fails, not skips):
+
+```sh
+uv run --project mcp --extra hosted pytest -q mcp/hosted_tests
+uv run --project mcp --extra hosted --group ui playwright install chromium   # once
+RUN_CMAGE_UI_TESTS=1 uv run --project mcp --extra hosted --group ui pytest -q -m ui mcp/hosted_tests
+uv sync --project mcp --frozen   # afterwards: restore the local-only environment
+```
+
+Hosted tests use fake science, a fake Celery sender, and a mock MCP Apps bridge in Chromium. They do not cover real Redis/Celery, real Docker deployment, EC2, or real ChatGPT/Claude clients.

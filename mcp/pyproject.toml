@@ -2,10 +2,16 @@
 name = "cmage-mcp"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["mcp==1.26.0", "pillow==11.3.0", "pypdf==6.3.0"]
+dependencies = ["mcp==1.29.1", "pillow==11.3.0", "pypdf==6.3.0"]
+
+[project.optional-dependencies]
+# Hosted HTTP server only (plan §14.3); local installs, images and host_tests never pull these.
+hosted = ["fastmcp==2.13.0.2", "celery[redis]==5.5.3", "redis==5.2.1"]
 
 [dependency-groups]
 dev = ["pytest==8.4.2", "pytest-asyncio==1.2.0"]
+# Opt-in browser tests of the hosted upload UI (RUN_CMAGE_UI_TESTS=1); never imported by local tests.
+ui = ["playwright==1.55.0"]
 
 [build-system]
 requires = ["hatchling"]
@@ -14,4 +20,4 @@ build-backend = "hatchling.build"
 [tool.pytest.ini_options]
 testpaths = ["tests", "host_tests"]
 asyncio_mode = "auto"
-markers = ["model: real offline scientific inference", "docker: real Docker lifecycle"]
+markers = ["model: real offline scientific inference", "docker: real Docker lifecycle", "ui: browser UI tests"]

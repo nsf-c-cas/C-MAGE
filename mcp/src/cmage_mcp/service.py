@@ -1,21 +1,14 @@
 """One dispatcher; publication and cancellation serialize under the state lock."""
 from datetime import datetime, timezone
-import json
 import os
 import shutil
 import threading
 import time
 from .config import JobError
 from .execution import Execution
-from .files import encode
 from .pipeline import Pipeline
+from .results import page_structures, response_size  # noqa: F401  (response_size re-exported)
 from .store import now, parsed
-
-
-def response_size(value):
-    text = encode(value).decode('utf-8')
-    return len(encode({'jsonrpc': '2.0', 'id': 'x' * 256, 'result': {
-        'content': [{'type': 'text', 'text': text}], 'structuredContent': value, 'isError': False}})) + 4096
 
 
 class Service:
@@ -238,45 +231,14 @@ class Service:
         manifest = self.manifest(job_id)
         if manifest is None:
             return self.store.status(job_id)
-        total = manifest['summary']['total' if confidence_class == 'all' else confidence_class]
-        response = dict(ok=True, job_id=job_id, structures=[], total_filtered=total,
-                        next_offset=None, has_more=False)
-        filtered = 0
-        rows_path = self.store.job_path(job_id, 'public/structures.jsonl')
-        index_path = self.store.job_path(job_id, 'public/rows-index.jsonl')
-        with os.fdopen(self.store.root.open(rows_path), 'rb') as stream, os.fdopen(self.store.root.open(index_path), 'rb') as index:
-            while line := index.readline(1025):
-                if len(line) > 1024:
-                    raise JobError('CORRUPT_RESULT')
-                entry = json.loads(line)
-                if confidence_class != 'all' and entry['confidence_class'] != confidence_class:
-                    continue
-                filtered += 1
-                if filtered <= offset:
-                    continue
-                if len(response['structures']) >= limit:
-                    break
-                placeholder = dict(structure_id=entry['structure_id'], truncated=True,
-                                   full_result=f'jobs/{job_id}/public/structures.json')
-                if entry['length'] > self.cfg.response_bytes:
-                    row = placeholder
-                else:
-                    stream.seek(entry['offset'])
-                    row = json.loads(stream.read(entry['length']))
-                    for key in ('crop', 'prediction'):
-                        reference = row.get(key)
-                        if reference:
-                            if reference not in manifest['files']:
-                                raise JobError('CORRUPT_RESULT')
-                            row[key] = f'jobs/{job_id}/public/{reference}'
-                candidate = response | {'structures': response['structures'] + [row]}
-                if response_size(candidate) > self.cfg.response_bytes:
-                    if response['structures']:
-                        break
-                    row = placeholder
-                response['structures'].append(row)
-        advanced = min(total, offset + len(response['structures']))
-        response.update(next_offset=advanced if advanced < total else None, has_more=advanced < total)
-        if response_size(response) > self.cfg.response_bytes:
-            raise JobError('RESPONSE_LIMIT')
-        return response
+
+        def row_view(row):
+            for key in ('crop', 'prediction'):
+                reference = row.get(key)
+                if reference:
+                    if reference not in manifest['files']:
+                        raise JobError('CORRUPT_RESULT')
+                    row[key] = f'jobs/{job_id}/public/{reference}'
+            return row
+        return page_structures(self.store.root, f'jobs/{job_id}/public', job_id, manifest, confidence_class, offset, limit,
+                               self.cfg.response_bytes, row_view, f'jobs/{job_id}/public/structures.json')
